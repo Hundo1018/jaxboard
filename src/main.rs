@@ -22,6 +22,14 @@ use bsp::hal::{
     watchdog::Watchdog,
 };
 
+// Some hid(usb) import.
+use rp_pico::hal::usb::UsbBus;
+use usb_device::{bus::UsbBusAllocator, prelude::*};
+use usbd_hid::{
+    descriptor::{KeyboardReport, SerializedDescriptor},
+    hid_class::HIDClass,
+};
+
 #[entry]
 fn main() -> ! {
     info!("Program start");
@@ -53,24 +61,51 @@ fn main() -> ! {
         &mut pac.RESETS,
     );
 
-    // This is the correct pin on the Raspberry Pico board. On other boards, even if they have an
-    // on-board LED, it might need to be changed.
-    //
-    // Notably, on the Pico W, the LED is not connected to any of the RP2040 GPIOs but to the cyw43 module instead.
-    // One way to do that is by using [embassy](https://github.com/embassy-rs/embassy/blob/main/examples/rp/src/bin/wifi_blinky.rs)
-    //
-    // If you have a Pico W and want to toggle a LED with a simple GPIO output pin, you can connect an external
-    // LED to one of the GPIO pins, and reference that pin here. Don't forget adding an appropriate resistor
-    // in series with the LED.
-    let mut led_pin = pins.led.into_push_pull_output();
+    // Create a usb_bus
+    let usb_bus = UsbBusAllocator::new(UsbBus::new(
+        pac.USBCTRL_REGS,
+        pac.USBCTRL_DPRAM,
+        clocks.usb_clock,
+        true,
+        &mut pac.RESETS,
+    ));
 
+    // Create HID Keyboard
+    let mut hid = HIDClass::new(&usb_bus, KeyboardReport::desc(), 10);
+    // Product Info
+    let mut sd = StringDescriptors::new(LangID::EN)
+        .manufacturer("Hundo")
+        .product("Jaxboard");
+    // Create USB Device
+    let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0xCafe, 0x4000))
+        .strings(&[sd])
+        .expect("failed to set strings")
+        .build();
+
+    let mut pressed = false;
     loop {
-        info!("on!");
-        led_pin.set_high().unwrap();
-        delay.delay_ms(500);
-        info!("off!");
-        led_pin.set_low().unwrap();
-        delay.delay_ms(500);
+        if usb_dev.poll(&mut [&mut hid]) {
+            if !pressed {
+                let report = KeyboardReport {
+                    modifier: 0,
+                    reserved: 0,
+                    leds: 0,
+                    keycodes: [0x04, 0, 0, 0, 0, 0],
+                };
+                hid.push_input(&report).ok();
+                pressed = true;
+            } else {
+                let report = KeyboardReport {
+                    modifier: 0,
+                    reserved: 0,
+                    leds: 0,
+                    keycodes: [0, 0, 0, 0, 0, 0],
+                };
+                hid.push_input(&report).ok();
+                pressed = false;
+            }
+        }
+        delay.delay_ms(1000);
     }
 }
 
