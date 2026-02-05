@@ -83,29 +83,36 @@ fn main() -> ! {
         .build();
 
     let mut pressed = false;
+    let mut tick: u32 = 0;
     loop {
+        // 一定要一直 poll
         if usb_dev.poll(&mut [&mut hid]) {
-            if !pressed {
-                let report = KeyboardReport {
-                    modifier: 0,
-                    reserved: 0,
-                    leds: 0,
-                    keycodes: [0x04, 0, 0, 0, 0, 0],
+            tick += 1;
+
+            // 大約 1 秒（依 CPU 速度調整）
+            if tick > 100_000 {
+                tick = 0;
+
+                let report = if !pressed {
+                    KeyboardReport {
+                        modifier: 0,
+                        reserved: 0,
+                        leds: 0,
+                        keycodes: [0x04, 0, 0, 0, 0, 0], // 'A'
+                    }
+                } else {
+                    KeyboardReport {
+                        modifier: 0,
+                        reserved: 0,
+                        leds: 0,
+                        keycodes: [0, 0, 0, 0, 0, 0],
+                    }
                 };
+
                 hid.push_input(&report).ok();
-                pressed = true;
-            } else {
-                let report = KeyboardReport {
-                    modifier: 0,
-                    reserved: 0,
-                    leds: 0,
-                    keycodes: [0, 0, 0, 0, 0, 0],
-                };
-                hid.push_input(&report).ok();
-                pressed = false;
+                pressed = !pressed;
             }
         }
-        delay.delay_ms(1000);
     }
 }
 
