@@ -7,7 +7,7 @@
 use bsp::entry;
 use defmt::*;
 use defmt_rtt as _;
-use embedded_hal::digital::OutputPin;
+use embedded_hal::digital::{InputPin, OutputPin};
 use panic_probe as _;
 
 // Provide an alias for our BSP so we can switch targets quickly.
@@ -29,6 +29,25 @@ use usbd_hid::{
     descriptor::{KeyboardReport, SerializedDescriptor},
     hid_class::HIDClass,
 };
+
+fn scan_matrix(
+    rows: [&mut dyn OutputPin<Error = core::convert::Infallible>; 2],
+    cols: [&mut dyn InputPin<Error = core::convert::Infallible>; 2],
+) -> [[bool; 2]; 2] {
+    let mut state = [[false; 2]; 2];
+    // 一次只pull high 一個 row
+    for r in 0..2 {
+        rows[r].set_high().ok();
+        // 讀col是不是被 拉高
+        for c in 0..2 {
+            state[r][c] = cols[c].is_high().unwrap_or(false);
+        }
+        // 讀完reset 回 0
+        rows[r].set_low().ok();
+    }
+
+    state
+}
 
 #[entry]
 fn main() -> ! {
@@ -61,6 +80,19 @@ fn main() -> ! {
         &mut pac.RESETS,
     );
 
+    // Rows Output
+
+    let mut row0 = pins.gpio3.into_push_pull_output();
+    let mut row1 = pins.gpio7.into_push_pull_output();
+
+    // Cols Input Pull Down
+    let mut col0 = pins.gpio2.into_pull_down_input();
+    let mut col1 = pins.gpio6.into_pull_down_input();
+
+    // Default to Pull Down
+    row0.set_low().ok();
+    row1.set_low().ok();
+
     // Create a usb_bus
     let usb_bus = UsbBusAllocator::new(UsbBus::new(
         pac.USBCTRL_REGS,
@@ -82,35 +114,41 @@ fn main() -> ! {
         .expect("failed to set strings")
         .build();
 
-    let mut pressed = false;
     let mut tick: u32 = 0;
+
+    const KEYMAP: [[u8; 2]; 2] = [
+        [0x04, 0x05], // A, B
+        [0x06, 0x07], // C, D
+    ];
+
+    let mut last_state = [[false; 2]; 2];
+
     loop {
         // 一定要一直 poll
         if usb_dev.poll(&mut [&mut hid]) {
-            tick += 1;
+            let state = scan_matrix([&mut row0, &mut row1], [&mut col0, &mut col1]);
+            // 6
+            let mut keycodes = [0u8; 6];
+            let mut idx = 0;
 
-            // 大約 1 秒（依 CPU 速度調整）
-            if tick > 100_000 {
-                tick = 0;
+            for r in 0..2 {
+                for c in 0..2 {
+                    if state[r][c] {
+                        keycodes[idx] = KEYMAP[r][c];
+                        idx += 1;
+                    }
+                }
+            }
 
-                let report = if !pressed {
-                    KeyboardReport {
-                        modifier: 0,
-                        reserved: 0,
-                        leds: 0,
-                        keycodes: [0x04, 0, 0, 0, 0, 0], // 'A'
-                    }
-                } else {
-                    KeyboardReport {
-                        modifier: 0,
-                        reserved: 0,
-                        leds: 0,
-                        keycodes: [0, 0, 0, 0, 0, 0],
-                    }
+            if state != last_state {
+                let report = KeyboardReport {
+                    modifier: 0,
+                    reserved: 0,
+                    leds: 0,
+                    keycodes,
                 };
-
                 hid.push_input(&report).ok();
-                pressed = !pressed;
+                last_state = state;
             }
         }
     }
